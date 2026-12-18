@@ -15,11 +15,13 @@ TOKEN_PATH = os.path.expanduser(os.environ.get("MINI_AGENT_TOKEN", "~/mini-agent
 
 def call(path, params=None):
     body = json.dumps(params or {}, sort_keys=True, separators=(",", ":")).encode()
-    with open(TOKEN_PATH) as f:
-        token = f.read().strip()
+    token = ""
+    if os.path.exists(TOKEN_PATH):
+        with open(TOKEN_PATH) as f:
+            token = f.read().strip()
     nonce = secrets.token_hex(16)
     ts = str(int(time.time()))
-    sig = hmac.new(token.encode(), f"{nonce}.{ts}.".encode() + body,
+    sig = hmac.new(token.encode(), f"POST.{path}.{nonce}.{ts}.".encode() + body,
                    hashlib.sha256).hexdigest()
     req = urllib.request.Request(BASE + path, data=body, method="POST", headers={
         "Content-Type": "application/json", "X-Nonce": nonce,
@@ -37,4 +39,4 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit("usage: client.py /v1/ping ['{\"json\": \"params\"}']")
     status, resp = call(sys.argv[1], json.loads(sys.argv[2]) if len(sys.argv) > 2 else {})
-    print(status, json.dumps(resp)[:4000])
+    print(status, json.dumps(resp))

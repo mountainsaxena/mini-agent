@@ -7,10 +7,16 @@ Vision-based computer-use agents watch your screen and move a cursor —
 a faster human, eyes plus mouse, guessing coordinates. mini-agentd
 doesn't look at the screen at all. It reads the macOS Accessibility
 tree — every control's role, label, value, enabled/focused state — and
-presses, focuses, and sets fields by element reference, in background
-apps, without stealing focus, with machine-verified readback in the
-same response. A tab switch takes ~0.5s and the window never comes
-forward. Stale element references are refused, not misclicked.
+presses, focuses, and sets fields by element reference. Semantic
+actions (`press`/`focus`/`set_value`) work on background apps without
+stealing focus, and every action returns the element's state read back
+afterwards in the same response. In the author's setup a background
+tab switch took ~0.5s with the window never coming forward. If an
+element's identity changed since the tree snapshot, the action is
+refused (`409 stale_element`) rather than applied to whatever replaced
+it. Global-event fallbacks (`type`/`key`/`scroll`/`click_xy`) exist for
+what AX cannot express; they require the app frontmost and are
+policy-judged like everything else.
 
 One Swift file, zero third-party dependencies, builds with a single
 `swiftc -O`. No Xcode project, no notarization (you build it yourself).
@@ -18,11 +24,18 @@ One Swift file, zero third-party dependencies, builds with a single
 ## Safety posture (the point)
 
 - **Default-deny allowlist** of apps it may touch (default Chrome,
-  Finder, Notes; Mail read-only), in a local `policy.json` the API
+  Notes; Mail read-only), in a local `policy.json` the API
   cannot edit.
-- **Approval-class actions never execute.** Submit/send/delete/pay/
-  confirm/…-labelled presses return `needs_approval` and do nothing.
-  No auto-confirm flag exists. A human does the final click.
+- **Approval-labelled actions never execute.** Pressing, clicking,
+  setting, focusing, or typing at anything labelled
+  submit/send/delete/pay/confirm/… returns `needs_approval` and does
+  nothing; Return/Space keys and newline-bearing typed text are gated
+  the same way, so form submission cannot be smuggled through another
+  action. No auto-confirm flag exists in the binary, and a floor set of
+  patterns is compiled in — emptying the list in `policy.json` cannot
+  switch the gate off. A human does the final click. Label policy is
+  still defense-in-depth (see SECURITY.md): an icon button labelled
+  "Continue" is not caught.
 - **Hard deny** on secure/password fields and payment-labelled fields.
 - HMAC-signed requests, scoped short-lived sessions, full audit log
   (typed text hashed, never stored).
@@ -80,15 +93,24 @@ background apps; global-event actions (type/key/scroll/click_xy)
 require the session app frontmost.
 
 Signing: headers `X-Nonce` (single-use, ≥16 chars), `X-Timestamp`
-(unix, ±120s), `X-Signature` = HMAC-SHA256(token, `nonce.timestamp.body`).
+(unix, ±120s), `X-Signature` =
+HMAC-SHA256(token, `POST.<path>.nonce.timestamp.body`).
 `scripts/client.py` is a reference client.
 
 ## Configuration
 
 `~/mini-agent/policy.json` (from `policy.json.example`): `allowlist`,
 `readonly`, `approval_patterns`, `payment_patterns`, `allowed_keys`.
-Env: `MINI_AGENT_BIND` (default `127.0.0.1`, wildcard refused),
-`MINI_AGENT_PORT` (8178), `MINI_AGENT_DIR` (`~/mini-agent`).
+A policy file that exists but does not parse fails closed (no apps
+allowed) rather than falling back to defaults.
+Env: `MINI_AGENT_BIND` (default `127.0.0.1`; only loopback / RFC1918 /
+CGNAT-Tailscale addresses may bind — wildcard and public addresses are
+refused in code), `MINI_AGENT_PORT` (8178), `MINI_AGENT_DIR`
+(`~/mini-agent`).
+
+Setting up with an AI agent doing the legwork? See
+[GETTING_STARTED.md](GETTING_STARTED.md) — written for the agent, with
+the human-only gates marked.
 
 ## Tests
 

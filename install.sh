@@ -4,6 +4,18 @@
 # IP only if a remote agent must reach it — never a LAN/WAN address)
 set -euo pipefail
 BIND="${1:-127.0.0.1}"
+# Validate the bind address here too (daemon enforces the same ranges):
+# loopback / RFC1918 / CGNAT-Tailscale only, never public, never wildcard.
+python3 - "$BIND" <<'PYEOF' || { echo "refusing bind $BIND — use 127.0.0.1 or your Tailscale IP"; exit 1; }
+import sys
+parts = sys.argv[1].split(".")
+ok = len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+if ok:
+    a, b = int(parts[0]), int(parts[1])
+    ok = a == 127 or a == 10 or (a == 172 and 16 <= b <= 31) or \
+         (a == 192 and b == 168) or (a == 100 and 64 <= b <= 127)
+sys.exit(0 if ok else 1)
+PYEOF
 DIR="$HOME/mini-agent"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 LABEL="com.example.mini-agent"
@@ -30,7 +42,7 @@ chmod 600 "$DIR/token"
 # Stable code-signing identity: macOS ties the Accessibility grant to the
 # signing identity, so an ad-hoc binary loses its grant on every rebuild.
 # A self-signed cert keeps the grant across rebuilds.
-if security find-identity -v -p codesigning 2>/dev/null | grep -q "$CERT"; then
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
   echo "Signing with existing '$CERT' identity..."
   codesign --force --sign "$CERT" "$DIR/mini-agentd"
 else
@@ -51,8 +63,23 @@ PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 sed -e "s|__HOME__|$HOME|g" -e "s|__BIND__|$BIND|g" \
   "$SRC/launchd/com.example.mini-agent.plist" > "$PLIST"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
-sleep 1
+# bootout is async; bootstrap too early fails with EIO. Retry.
+for i in 1 2 3 4 5; do
+  if launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null; then break; fi
+  if [ "$i" = 5 ]; then echo "launchctl bootstrap failed after retries"; exit 1; fi
+  sleep 1
+done
+# Health check: a crash-looping daemon must not look installed.
+for i in 1 2 3 4 5; do
+  sleep 1
+  if MINI_AGENT_URL="http://$BIND:8178" python3 "$SRC/scripts/client.py" /v1/ping >/dev/null 2>&1; then
+    echo "Daemon responding on $BIND:8178"
+    break
+  fi
+  if [ "$i" = 5 ]; then
+    echo "WARNING: daemon not responding — check ~/Library/Logs/MiniAgent/daemon.err.log"
+  fi
+done
 
 cat <<EOF
 

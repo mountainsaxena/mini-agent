@@ -17,7 +17,6 @@
   ],
   "allowlist": [
     "com.google.Chrome",
-    "com.apple.finder",
     "com.apple.Notes"
   ],
   "approval_patterns": [

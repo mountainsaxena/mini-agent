@@ -6,17 +6,26 @@ running it.
 ## What protects you
 
 - **Default-deny allowlist.** Only apps listed in `policy.json` can be
-  observed or driven (default: Chrome, Finder, Notes; Mail read-only).
+  observed or driven (default: Chrome, Notes; Mail read-only).
   Policy is a local file, never editable via the API.
-- **Approval-class actions never execute.** Pressing/clicking anything
-  labelled submit/send/delete/pay/purchase/checkout/confirm/authorize/
-  approve/remove/trash returns `needs_approval` and does nothing. There
-  is no auto-confirm flag and no setting to disable this — it is not
-  compiled in. Return/Space keypresses are approval-class in every app.
-- **Hard denies.** Locked screen; secure fields (`AXSecureTextField`,
-  including web password fields); payment-labelled fields for
-  type/set_value; non-allowlisted key combos; element-addressed actions
-  without an element reference.
+- **Approval-labelled actions never execute.** Pressing, clicking,
+  setting, focusing, or typing at anything labelled
+  submit/send/delete/pay/purchase/checkout/confirm/authorize/approve/
+  remove/trash returns `needs_approval` and does nothing. There is no
+  auto-confirm flag in the binary, and a floor set of approval/payment
+  patterns is compiled in and unioned with `policy.json`, so emptying
+  the lists cannot switch the gates off. (The policy file itself is
+  trusted local config — whoever can edit it owns the Mac.) Return/
+  Space keys are approval-class in every app, and typed text containing
+  newline/return/tab is denied, so submission cannot be smuggled
+  through `type`.
+- **Hard denies.** Locked screen (observe included, except ping/state);
+  secure fields (`AXSecureTextField`, including web password fields);
+  payment-labelled fields for type/set_value/key/focus — including
+  `cmd+v` paste into them; non-allowlisted key combos; any
+  element-addressed action (press/focus/set_value/type/key/scroll/
+  click_xy) without an element reference. A `policy.json` that exists
+  but does not parse fails closed: no apps allowed.
 - **Element identity, not pixels.** Actions name an element from a prior
   accessibility-tree snapshot; if its role/subrole changed since, the
   action is refused (`409 stale_element`) instead of hitting whatever
@@ -25,15 +34,18 @@ running it.
 - **Global events are bound to the session app.** type/key/scroll/
   click_xy only run while the session's app is frontmost; type/key focus
   the named element and verify focus before posting keystrokes.
-- **Auth.** Every request except `/v1/ping` is HMAC-SHA256 signed with a
-  per-install random token, single-use nonce, ±120s timestamp,
-  constant-time compare. Sessions are scoped to one bundle ID and
-  observe/act classes, ≤30 min.
+- **Auth.** Every request except `/v1/ping` is HMAC-SHA256 signed
+  (method + path + nonce + timestamp + body) with a per-install random
+  token, single-use nonce, ±120s timestamp, constant-time compare.
+  Sessions are scoped to one bundle ID and observe/act classes,
+  ≤30 min; `audit_tail` is filtered to the session's bundle.
 - **Audit log.** JSONL under `~/Library/Logs/MiniAgent/` (0600): sessions,
   verdicts, reasons, element role/label, text hash+length (never raw
   typed text), readback hash.
-- **Bind discipline.** Defaults to `127.0.0.1`; wildcard binds are refused
-  in code.
+- **Bind discipline.** Defaults to `127.0.0.1`; the bind address is
+  parsed and only loopback / RFC1918 / CGNAT (Tailscale) ranges may
+  bind — wildcard forms (`0`, `0.0.0.0`) and public addresses are
+  refused in code. A LAN address will bind if you ask for one; don't.
 
 ## What does NOT protect you (known limits)
 
@@ -54,8 +66,22 @@ running it.
   masked; everything else an allowlisted app shows is readable.
 - **No rate limiting** on auth failures; the nonce/timestamp window is
   the replay defense. Request bodies are capped at 1 MB.
+- **Finder is denylisted in code**, along with Terminal, iTerm, System
+  Settings, Script Editor, Keychain Access, Hammerspoon, and Tailscale:
+  `policy.json` cannot allowlist them. Finder is there because an agent
+  that can drive Finder can move/rename files it can reach — including
+  this daemon's own policy and token.
+- **Any process running as your user can read the token and rewrite
+  `policy.json`** (mode 600 stops other users, not your own processes:
+  npm postinstall scripts, anything you run). Installing mini-agentd
+  effectively extends Accessibility-over-allowlisted-apps to such
+  processes. The compiled-in denylist bounds the damage; it does not
+  eliminate it. A future version should keep the token in the Keychain
+  bound to the signed binary.
+- **Clipboard combos** (`cmd+c`/`cmd+v` in default `allowed_keys`) are a
+  data channel in both directions. Remove them if you don't need them.
 - Keycodes assume a US keyboard layout. Chrome gets extra handling
-  (enhanced-UI tree, form-activation keys); other browsers are untested.
+  (enhanced-UI tree polling); other browsers are untested.
 
 ## Reporting
 
