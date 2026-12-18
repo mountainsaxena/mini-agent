@@ -1,0 +1,53 @@
+{
+  "allowed_keys": [
+    "tab",
+    "shift+tab",
+    "escape",
+    "up",
+    "down",
+    "left",
+    "right",
+    "space",
+    "return",
+    "cmd+a",
+    "cmd+c",
+    "cmd+v",
+    "cmd+f",
+    "cmd+l"
+  ],
+  "allowlist": [
+    "com.google.Chrome",
+    "com.apple.finder",
+    "com.apple.Notes"
+  ],
+  "approval_patterns": [
+    "submit",
+    "send",
+    "delete",
+    "pay",
+    "purchase",
+    "buy now",
+    "checkout",
+    "place order",
+    "confirm",
+    "authorize",
+    "approve",
+    "remove",
+    "trash"
+  ],
+  "payment_patterns": [
+    "card number",
+    "credit card",
+    "cvv",
+    "cvc",
+    "security code",
+    "expiry",
+    "expiration",
+    "iban",
+    "account number",
+    "routing"
+  ],
+  "readonly": [
+    "com.apple.mail"
+  ]
+}

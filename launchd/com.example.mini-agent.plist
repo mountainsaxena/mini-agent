@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: install.sh substitutes __HOME__ and __BIND__ and writes the
+     result to ~/Library/LaunchAgents/com.example.mini-agent.plist -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.example.mini-agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>__HOME__/mini-agent/mini-agentd</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>MINI_AGENT_BIND</key>
+		<string>__BIND__</string>
+		<key>MINI_AGENT_DIR</key>
+		<string>__HOME__/mini-agent</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>__HOME__/Library/Logs/MiniAgent/daemon.err.log</string>
+</dict>
+</plist>
