@@ -8,7 +8,7 @@ It is a policy-first accessibility executor: semantic actions return the element
 
 ## Contrast: OpenAI SkyDive
 
-OpenAI's OpenAI SkyDive, now OpenAI SkyDive in ChatGPT for Mac, is a vision agent: it
+OpenAI SkyDive in ChatGPT for Mac is a vision agent: it
 watches a live video feed of your screen (Screen Recording permission),
 listens by voice, and drives a cursor — clicking and typing in the
 foreground while a cloud model decides what to do next.
