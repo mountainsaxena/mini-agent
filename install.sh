@@ -5,15 +5,14 @@
 set -euo pipefail
 BIND="${1:-127.0.0.1}"
 # Validate the bind address here too (daemon enforces the same ranges):
-# loopback / RFC1918 / CGNAT-Tailscale only, never public, never wildcard.
+# loopback / CGNAT-Tailscale only, never public, never wildcard.
 python3 - "$BIND" <<'PYEOF' || { echo "refusing bind $BIND — use 127.0.0.1 or your Tailscale IP"; exit 1; }
 import sys
 parts = sys.argv[1].split(".")
 ok = len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
 if ok:
     a, b = int(parts[0]), int(parts[1])
-    ok = a == 127 or a == 10 or (a == 172 and 16 <= b <= 31) or \
-         (a == 192 and b == 168) or (a == 100 and 64 <= b <= 127)
+    ok = a == 127 or (a == 100 and 64 <= b <= 127)
 sys.exit(0 if ok else 1)
 PYEOF
 DIR="$HOME/mini-agent"
@@ -24,14 +23,14 @@ CERT="mini-agentd-signing"
 [ "$(uname)" = "Darwin" ] || { echo "macOS only (Accessibility API)"; exit 1; }
 command -v swiftc >/dev/null || { echo "swiftc not found — install Xcode Command Line Tools: xcode-select --install"; exit 1; }
 
-mkdir -p "$DIR/src" "$HOME/Library/Logs/MiniAgent"
+mkdir -p "$DIR/src" "$HOME/Library/Logs/MiniAgent" "$HOME/Library/LaunchAgents"
 cp "$SRC/src/main.swift" "$DIR/src/main.swift"
 [ -f "$DIR/policy.json" ] || cp "$SRC/policy.json.example" "$DIR/policy.json"
 
 echo "Building..."
 swiftc -O -o "$DIR/mini-agentd" "$DIR/src/main.swift"
 
-if [ ! -f "$DIR/token" ]; then
+if [ ! -s "$DIR/token" ]; then
   # Random per-install token. Copy this file to your agent over a trusted
   # channel; anyone holding it can drive allowlisted apps. Never commit it.
   (umask 077; openssl rand -hex 32 > "$DIR/token")
@@ -42,7 +41,7 @@ chmod 600 "$DIR/token"
 # Stable code-signing identity: macOS ties the Accessibility grant to the
 # signing identity, so an ad-hoc binary loses its grant on every rebuild.
 # A self-signed cert keeps the grant across rebuilds.
-if security find-identity -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
   echo "Signing with existing '$CERT' identity..."
   codesign --force --sign "$CERT" "$DIR/mini-agentd"
 else
@@ -77,7 +76,7 @@ for i in 1 2 3 4 5; do
     break
   fi
   if [ "$i" = 5 ]; then
-    echo "WARNING: daemon not responding — check ~/Library/Logs/MiniAgent/daemon.err.log"
+    echo "ERROR: daemon not responding — check ~/Library/Logs/MiniAgent/daemon.err.log"; exit 1
   fi
 done
 
