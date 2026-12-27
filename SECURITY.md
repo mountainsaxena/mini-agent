@@ -40,12 +40,12 @@ running it.
   Sessions are scoped to one bundle ID and observe/act classes,
   ≤30 min; `audit_tail` is filtered to the session's bundle.
 - **Audit log.** JSONL under `~/Library/Logs/MiniAgent/` (0600): sessions,
-  verdicts, reasons, element role/label, text hash+length (never raw
-  typed text), readback hash.
+  verdicts, reasons, element role/label, text length only (never raw
+  typed text).
 - **Bind discipline.** Defaults to `127.0.0.1`; the bind address is
-  parsed and only loopback / RFC1918 / CGNAT (Tailscale) ranges may
+  parsed and only loopback / CGNAT (Tailscale) ranges may
   bind — wildcard forms (`0`, `0.0.0.0`) and public addresses are
-  refused in code. A LAN address will bind if you ask for one; don't.
+  refused in code. LAN addresses are refused in code.
 
 ## What does NOT protect you (known limits)
 
