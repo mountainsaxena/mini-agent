@@ -261,7 +261,7 @@ Prove control without changing the human's work:
    - bad HMAC / replayed nonce → `401`.
 5. Check the audit log (`~/Library/Logs/MiniAgent/audit-*.jsonl`)
    recorded the session, actions, and verdicts, with typed text
-   hashed, never stored.
+   length only, never stored.
 
 **Verify:** all five pass. Report the results to the human with the
 actual responses, including anything that failed. Do not claim
