@@ -16,7 +16,7 @@ let POLICY_PATH = "\(BASE_DIR)/policy.json"
 let TOKEN_PATH = "\(BASE_DIR)/token"
 let LOG_DIR = "\(HOME)/Library/Logs/MiniAgent"
 let BIND_IP = ProcessInfo.processInfo.environment["MINI_AGENT_BIND"] ?? "127.0.0.1"
-let PORT: UInt16 = UInt16(ProcessInfo.processInfo.environment["MINI_AGENT_PORT"] ?? "8178") ?? 8178
+let PORT: UInt16 = { let v = UInt16(ProcessInfo.processInfo.environment["MINI_AGENT_PORT"] ?? "8178") ?? 0; return v == 0 ? 8178 : v }()
 
 // ---------- utilities ----------
 func nowISO() -> String {
@@ -83,18 +83,21 @@ let audit = Audit()
 struct Policy {
     var allowlist: [String] = ["com.google.Chrome", "com.apple.Notes"]
     var readonly: [String] = ["com.apple.mail"]
-    var approvalPatterns: [String] = ["submit", "send", "delete", "pay", "purchase", "buy now",
-                                      "checkout", "place order", "confirm", "authorize", "approve", "remove", "trash"]
-    var paymentPatterns: [String] = ["card number", "credit card", "cvv", "cvc", "security code",
-                                     "expiry", "expiration", "iban", "account number", "routing"]
+    var approvalPatterns: [String] = Policy.approvalFloor
+    var paymentPatterns: [String] = Policy.paymentFloor
     var allowedKeys: [String] = ["tab", "shift+tab", "escape", "up", "down", "left", "right",
                                  "space", "return", "cmd+a", "cmd+c", "cmd+v", "cmd+f", "cmd+l"]
     // Floor patterns are always unioned in: an empty list in policy.json
     // cannot switch the approval/payment gates off.
-    static let approvalFloor = ["submit", "send", "delete", "pay", "purchase",
-                                "checkout", "place order", "confirm", "authorize"]
-    static let paymentFloor = ["card number", "credit card", "cvv", "cvc",
-                               "security code", "iban", "routing"]
+    static let approvalFloor = ["submit", "send", "delete", "pay", "purchase", "buy now", "buy",
+                                "checkout", "place order", "confirm", "authorize", "approve",
+                                "remove", "trash", "allow", "grant", "accept", "agree", "install",
+                                "enable", "sign in", "log in", "unlock", "subscribe", "transfer",
+                                "withdraw", "donate", "share", "download", "export", "discard",
+                                "clear", "revoke", "deactivate", "close account", "save password"]
+    static let paymentFloor = ["card number", "credit card", "cvv", "cvc", "csc", "security code",
+                               "expiry", "expiration", "exp. date", "mm/yy", "iban",
+                               "account number", "routing", "cc number", "pin"]
     private static var warnedBadPolicy = false
     static func load() -> Policy {
         var p = Policy()
@@ -112,13 +115,19 @@ struct Policy {
             p.allowlist = []; p.readonly = []
             return p
         }
+        // Strict schema: present-but-wrong-typed fields fail closed.
+        for key in ["allowlist", "readonly", "approval_patterns", "payment_patterns", "allowed_keys"] {
+            if let v = o[key], !(v is [String]) {
+                p.allowlist = []; p.readonly = []; return p
+            }
+        }
         if let v = o["allowlist"] as? [String] { p.allowlist = v }
         if let v = o["readonly"] as? [String] { p.readonly = v }
         if let v = o["approval_patterns"] as? [String] {
-            p.approvalPatterns = Array(Set(v.map { $0.lowercased() } + approvalFloor))
+            p.approvalPatterns = Array(Set(v.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } + approvalFloor))
         }
         if let v = o["payment_patterns"] as? [String] {
-            p.paymentPatterns = Array(Set(v.map { $0.lowercased() } + paymentFloor))
+            p.paymentPatterns = Array(Set(v.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } + paymentFloor))
         }
         if let v = o["allowed_keys"] as? [String] { p.allowedKeys = v.map { $0.lowercased() } }
         return p
@@ -133,7 +142,7 @@ enum Verdict: String { case allow, deny, needsApproval = "needs_approval" }
 let DENYLIST: Set<String> = [
     "com.apple.Terminal", "com.googlecode.iterm2", "com.apple.systempreferences",
     "com.apple.ScriptEditor2", "com.apple.keychainaccess", "org.hammerspoon.Hammerspoon",
-    "io.tailscale.ipn.macos", "com.apple.finder",
+    "io.tailscale.ipn.macos", "com.apple.finder", "com.apple.shortcuts", "com.apple.Automator", "com.apple.Passwords", "com.apple.ScreenSharing", "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.apple.AppStore",
 ]
 
 struct ElementInfo {
@@ -166,21 +175,26 @@ func policyVerdict(policy: Policy, bundleID: String, action: String,
             return (.deny, "secure_field")
         }
         let hay = (el.label + " " + el.ancestors + " " + el.role).lowercased()
-        if ["set_value", "type", "key", "focus"].contains(action),
+        if ["set_value", "type", "key", "focus", "press", "click_xy", "scroll"].contains(action),
            policy.paymentPatterns.contains(where: { hay.contains($0) }) {
             return (.deny, "payment_field")
         }
         // Every element action is approval-gated, not just press:
         // set_value on a "Delete account" toggle, focus+type into a
         // confirmation field, and click_xy are presses by other means.
-        if ["press", "click_xy", "set_value", "focus", "type"].contains(action),
+        if ["press", "click_xy", "set_value", "focus", "type", "key", "scroll"].contains(action),
            policy.approvalPatterns.contains(where: { hay.contains($0) }) {
             return (.needsApproval, "approval_label:\(el.label)")
         }
         // Typing must not smuggle form activation: newline/return/tab
         // in typed text submits or navigates exactly like the gated
         // keys, and typing space/newline at a focused button presses it.
-        if action == "type" {
+        if action == "set_value", let t = text,
+           ["AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXComboBox"].contains(el.role),
+           policy.approvalPatterns.contains(where: { t.lowercased().contains($0) }) {
+            return (.needsApproval, "approval_value:\(t)")
+        }
+        if action == "type" || action == "set_value" {
             if let t = text, t.contains("\n") || t.contains("\r") || t.contains("\t") {
                 return (.deny, "type_contains_activation_whitespace")
             }
@@ -195,7 +209,7 @@ func policyVerdict(policy: Policy, bundleID: String, action: String,
         }
         // Return/space can submit forms / activate the focused button in
         // any app: approval class everywhere, not just browsers.
-        if combo == "return" || combo == "space" {
+        if combo == "return" || combo == "space" || combo.hasSuffix("+return") || combo.hasSuffix("+space") {
             return (.needsApproval, "form_activation_key")
         }
     }
@@ -251,7 +265,7 @@ final class Sessions {
                         task: task, expires: Date().addingTimeInterval(min(max(ttl, 60), 1800)))
         q.sync { map[s.id] = s }
         audit.log(["event": "session_start", "session": s.id, "bundle_id": bundleID,
-                   "classes": classes, "task": task,
+                   "classes": classes, "task": String(task.prefix(200)),
                    "expires": ISO8601DateFormatter().string(from: s.expires)])
         return s
     }
@@ -302,16 +316,22 @@ func elementInfo(_ el: AXUIElement) -> ElementInfo {
     if i.label.isEmpty { i.label = extras } else if !extras.isEmpty { i.label += " " + extras }
     // Ancestor labels: a click on a button's text child must be judged
     // by the button's label, not the child's empty one.
-    var parent: AXUIElement? = (axAttr(el, kAXParentAttribute) as! AXUIElement?)
+    var parent: AXUIElement? = axAttr(el, kAXParentAttribute) as? AXUIElement
     var anc: [String] = []
     var hops = 0
-    while let par = parent, hops < 6 {
+    while let par = parent, hops < 24 {
         let t = axStr(par, kAXTitleAttribute)
         let d = axStr(par, kAXDescriptionAttribute)
         if !t.isEmpty { anc.append(t) }
         if !d.isEmpty { anc.append(d) }
+        for a in ["AXPlaceholderValue", "AXDOMIdentifier", "AXDOMClassList"] {
+            let v = axStr(par, a); if !v.isEmpty { anc.append(v) }
+        }
+        if axStr(par, kAXSubroleAttribute) != "AXSecureTextField" {
+            let v = axStr(par, kAXValueAttribute); if !v.isEmpty && v.count < 200 { anc.append(v) }
+        }
         if axStr(par, kAXRoleAttribute) == "AXWindow" { break }
-        parent = axAttr(par, kAXParentAttribute) as! AXUIElement?
+        parent = axAttr(par, kAXParentAttribute) as? AXUIElement
         hops += 1
     }
     i.ancestors = anc.joined(separator: " ")
@@ -366,7 +386,7 @@ final class Registry {
                 out.append(ref)
             }
         }
-        q.sync { windows = Dictionary(uniqueKeysWithValues: out.map { ($0.id, $0) }) }
+        q.sync { windows = Dictionary(out.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }) }
         return out
     }
     func window(_ id: String) -> WindowRef? { q.sync { windows[id] } }
@@ -383,7 +403,7 @@ final class Registry {
     }
     // Called before a tree dump, never during one: refs from the dump
     // being returned must survive it.
-    func clearElements() { q.sync { elements.removeAll() } }
+    func clearElements(windowID: String? = nil) { q.sync { if let w = windowID { elements = elements.filter { $0.value.windowID != w } } else { elements.removeAll() } } }
 }
 let registry = Registry()
 
@@ -454,15 +474,12 @@ func performAction(action: String, el: AXUIElement, params: [String: Any],
         // Wheel events go to the element under the cursor: park it at the
         // target element's centre (window centre if none) first.
         let f = elementInfo(el).frame
-        if f.count == 4 && f[2] > 0 {
-            CGWarpMouseCursorPosition(CGPoint(x: f[0] + f[2] / 2, y: f[1] + f[3] / 2))
-            Thread.sleep(forTimeInterval: 0.05)
-        }
         let rawDy = params["dy"] as? Double ?? 0
         let dy = rawDy.isFinite ? min(max(rawDy, -10000), 10000) : 0
         if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
                             wheelCount: 1, wheel1: Int32(-dy), wheel2: 0, wheel3: 0) {
-            ev.post(tap: .cghidEventTap)
+            if f.count == 4 { ev.location = CGPoint(x: f[0] + f[2] / 2, y: f[1] + f[3] / 2) }
+            ev.postToPid(window.pid)
         }
         result["ax_error"] = 0
     case "key":
@@ -474,7 +491,7 @@ func performAction(action: String, el: AXUIElement, params: [String: Any],
         for down in [true, false] {
             CGEvent(mouseEventSource: nil,
                     mouseType: down ? .leftMouseDown : .leftMouseUp,
-                    mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+                    mouseCursorPosition: pt, mouseButton: .left)?.postToPid(window.pid)
         }
         result["ax_error"] = 0
         result["pixel_fallback"] = true
@@ -569,13 +586,15 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
         }
         guard s.classes.contains("observe") else { return errResp(403, "observe_not_in_scope") }
         if locked { return errResp(403, "screen_locked") }
+        guard policy.allowlist.contains(s.bundleID) || policy.readonly.contains(s.bundleID)
+        else { return errResp(403, "app_no_longer_allowlisted") }
         _ = registry.refreshWindows()
         guard let w = registry.window(params["window_id"] as? String ?? "") else {
             return errResp(404, "window_not_found")
         }
         guard w.bundleID == s.bundleID else { return errResp(403, "window_out_of_scope") }
         // Poll briefly for web renderer tree after enhanced-UI was set.
-        registry.clearElements()
+        registry.clearElements(windowID: w.id)
         var budget = 2000
         let depth = min(params["depth"] as? Int ?? 12, 20)
         var tree = dumpTree(w.element, windowID: w.id, depth: 0, maxDepth: depth, budget: &budget)
@@ -583,7 +602,7 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             for _ in 0..<10 {
                 if String(describing: tree).contains("AXWebArea") { break }
                 Thread.sleep(forTimeInterval: 0.3)
-                registry.clearElements()
+                registry.clearElements(windowID: w.id)
                 budget = 2000
                 tree = dumpTree(w.element, windowID: w.id, depth: 0, maxDepth: depth, budget: &budget)
             }
@@ -600,6 +619,8 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
         }
         guard s.classes.contains("observe") else { return errResp(403, "observe_not_in_scope") }
         if locked { return errResp(403, "screen_locked") }
+        guard policy.allowlist.contains(s.bundleID) || policy.readonly.contains(s.bundleID)
+        else { return errResp(403, "app_no_longer_allowlisted") }
         let n = max(0, min(params["lines"] as? Int ?? 50, 500))
         // Scope to this session's bundle: other apps' labels/tasks are
         // not this session's business.
@@ -613,6 +634,13 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
         }
         guard s.classes.contains("act") else { return errResp(403, "act_not_in_scope") }
         let action = params["action"] as? String ?? ""
+        guard ["press","focus","set_value","type","scroll","key","click_xy"].contains(action) else {
+            return errResp(400, "unknown_action")
+        }
+        if ["set_value","type"].contains(action), !(params["text"] is String) { return errResp(400, "text_required") }
+        if action == "key", !(params["combo"] is String) { return errResp(400, "combo_required") }
+        if action == "scroll", !(params["dy"] is NSNumber) { return errResp(400, "dy_required") }
+        if action == "click_xy", !(params["x"] is NSNumber) || !(params["y"] is NSNumber) { return errResp(400, "xy_required") }
         if let t = params["text"] as? String, t.count > 10000 {
             return errResp(413, "text_too_long")
         }
@@ -631,7 +659,7 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             // Stale-element refusal: identity attrs must still match the snapshot.
             if current.role.isEmpty || current.role != rec.info.role
                 || current.subrole != rec.info.subrole
-                || (!rec.info.label.isEmpty && current.label.isEmpty) {
+                || current.label != rec.info.label {
                 audit.log(["event": "action_denied", "session": s.id, "action": action,
                            "reason": "stale_element", "ref": ref])
                 return errResp(409, "stale_element")
@@ -676,9 +704,12 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             // Judge the hit element: if it (or its label) is approval-class
             // or secure, policy below sees it even if the caller named a
             // benign neighbour.
-            if info == nil || hitInfo.label != info!.label || hitInfo.subrole != info!.subrole {
-                el = hit!; info = hitInfo
-            }
+            // Judge both: keep stricter by checking hit verdict now.
+            let (hv, hr) = policyVerdict(policy: policy, bundleID: w.bundleID, action: action,
+                                         el: hitInfo, keyCombo: nil, locked: locked, text: nil)
+            if hv != .allow { return errResp(hv == .deny ? 403 : 200, hv == .deny ? "policy_deny" : "needs_approval",
+                                              ["reason": "hit_element:" + hr, "verdict": hv.rawValue, "executed": false]) }
+            el = hit!; info = hitInfo
         }
         // Policy first, focus second: focusing is itself a state change
         // and must not happen for denied/approval/readonly/locked cases.
@@ -697,8 +728,11 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             // just the named one: tabbing/pasting into a secure or
             // payment field must deny here, before any keystroke.
             let axApp = AXUIElementCreateApplication(w.pid)
-            if let focusedObj = axAttr(axApp, kAXFocusedUIElementAttribute),
-               CFGetTypeID(focusedObj) == AXUIElementGetTypeID() {
+            guard let focusedObj = axAttr(axApp, kAXFocusedUIElementAttribute),
+               CFGetTypeID(focusedObj) == AXUIElementGetTypeID() else {
+                return errResp(409, "focused_element_unverifiable")
+            }
+            if true {
                 let focused = focusedObj as! AXUIElement
                 let fInfo = elementInfo(focused)
                 let (fv, fr) = policyVerdict(policy: policy, bundleID: w.bundleID,
@@ -713,7 +747,7 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
                                        "window_id": w.id, "bundle_id": w.bundleID,
                                        "verdict": verdict.rawValue, "reason": reason,
                                        "element_role": info?.role ?? "",
-                                       "element_label": info?.label ?? ""]
+                                       "element_label": String((info?.label ?? "").prefix(200))]
         if let text = params["text"] as? String {
             // Length only: an unsalted hash of short typed text (PINs,
             // codes) is brute-forceable.
@@ -757,15 +791,15 @@ func serve(auth: Auth) -> Never {
     // Plaintext HTTP + bearer-equivalent HMAC token: loopback or a private
     // overlay address (e.g. Tailscale) only. Refuse wildcard binds.
     // Parse the address, don't string-match it: "0" is also 0.0.0.0 to
-    // inet_addr. Only loopback / RFC1918 / CGNAT (Tailscale) may bind;
+    // inet_addr. Only loopback / CGNAT (Tailscale) may bind;
     // plaintext HTTP must never face a public interface.
     let octets = BIND_IP.split(separator: ".").map { Int($0) }
     let validBind: Bool = {
         guard octets.count == 4, octets.allSatisfy({ $0 != nil && (0...255).contains($0!) })
         else { return false }
+        if BIND_IP.split(separator: ".").contains(where: { $0.count > 1 && $0.hasPrefix("0") }) { return false }
         let a = octets[0]!, b = octets[1]!
-        return a == 127 || a == 10 || (a == 172 && (16...31).contains(b))
-            || (a == 192 && b == 168) || (a == 100 && (64...127).contains(b))
+        return a == 127 || (a == 100 && (64...127).contains(b))
     }()
     if !validBind {
         fatalError("refusing bind \(BIND_IP); set MINI_AGENT_BIND to 127.0.0.1 or a private overlay (Tailscale) IP")
@@ -965,6 +999,11 @@ func selfTest() -> Int32 {
     check("click_xy on send-button child needs approval (ancestor label)",
           policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "click_xy",
                         el: sendChild, keyCombo: nil, locked: false).0 == .needsApproval)
+    check("shift+return needs approval",
+          policyVerdict(policy: Policy(allowedKeys: ["shift+return"]), bundleID: "com.google.Chrome", action: "key",
+                        el: plain, keyCombo: "shift+return", locked: false).0 == .needsApproval)
+    var trash = ElementInfo(); trash.role = "AXButton"; trash.label = "Trash"
+    check("trash floor needs approval", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "press", el: trash, keyCombo: nil, locked: false).0 == .needsApproval)
     // session expiry/scope
     let s = sessions.create(bundleID: "com.google.Chrome", classes: ["observe"],
                             task: "selftest", ttl: 60)
