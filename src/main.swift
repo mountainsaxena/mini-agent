@@ -316,7 +316,7 @@ func elementInfo(_ el: AXUIElement) -> ElementInfo {
     if i.label.isEmpty { i.label = extras } else if !extras.isEmpty { i.label += " " + extras }
     // Ancestor labels: a click on a button's text child must be judged
     // by the button's label, not the child's empty one.
-    var parent: AXUIElement? = axAttr(el, kAXParentAttribute) as? AXUIElement
+    var parent: AXUIElement? = { let v=axAttr(el,kAXParentAttribute); return (v != nil && CFGetTypeID(v!) == AXUIElementGetTypeID()) ? (v as! AXUIElement) : nil }()
     var anc: [String] = []
     var hops = 0
     while let par = parent, hops < 24 {
@@ -331,7 +331,7 @@ func elementInfo(_ el: AXUIElement) -> ElementInfo {
             let v = axStr(par, kAXValueAttribute); if !v.isEmpty && v.count < 200 { anc.append(v) }
         }
         if axStr(par, kAXRoleAttribute) == "AXWindow" { break }
-        parent = axAttr(par, kAXParentAttribute) as? AXUIElement
+        parent = { let v=axAttr(par,kAXParentAttribute); return (v != nil && CFGetTypeID(v!) == AXUIElementGetTypeID()) ? (v as! AXUIElement) : nil }()
         hops += 1
     }
     i.ancestors = anc.joined(separator: " ")
