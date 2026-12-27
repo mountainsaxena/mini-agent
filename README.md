@@ -2,7 +2,7 @@
 
 **You keep full control of your screen, cursor, and focus. Your agent works in the background.**
 
-That is the point. Vision computer-use agents such as OpenAI SkyDive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and never touches your cursor. Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
+That is the point. Vision computer-use agents such as OpenAI SkyDive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and semantic actions never touch your cursor (scroll/click_xy are frontmost-only fallbacks). Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
 
 It is a policy-first accessibility executor: semantic actions return the element's state read back, stale elements are refused (`409 stale_element`), and global-event fallbacks exist for what AX cannot express. One Swift file, zero third-party dependencies, builds with a single `swiftc -O`.
 
@@ -43,7 +43,7 @@ executor you plug your own agent into.
   "Continue" is not caught.
 - **Hard deny** on secure/password fields and payment-labelled fields.
 - HMAC-signed requests, scoped short-lived sessions, full audit log
-  (typed text hashed, never stored).
+  (typed text length only, never stored or hashed).
 
 Read [SECURITY.md](SECURITY.md) for the threat model and its honest
 limits before running it. Short version: the token holder can drive
@@ -102,7 +102,7 @@ python3 scripts/client.py /v1/ping
 | `/v1/action` | session_id, window_id, action, element_ref?, text?, combo?, x?, y? | verdict + readback |
 | `/v1/audit_tail` | session_id, lines | recent audit JSONL |
 
-Actions: `press`, `focus`, `set_value` (poll-until-match readback),
+All actions require `element_ref`. `click_xy` x/y are window-relative; `scroll` requires `dy`. Actions: `press`, `focus`, `set_value` (poll-until-match readback),
 `type`, `scroll`, `key` (allowlisted combos), `click_xy`
 (hit-tested, policy-judged, frontmost only). Semantic actions work on
 background apps; global-event actions (type/key/scroll/click_xy)
@@ -119,7 +119,7 @@ HMAC-SHA256(token, `POST.<path>.nonce.timestamp.body`).
 `readonly`, `approval_patterns`, `payment_patterns`, `allowed_keys`.
 A policy file that exists but does not parse fails closed (no apps
 allowed) rather than falling back to defaults.
-Env: `MINI_AGENT_BIND` (default `127.0.0.1`; only loopback / RFC1918 /
+Env: `MINI_AGENT_BIND` (default `127.0.0.1`; only loopback /
 CGNAT-Tailscale addresses may bind — wildcard and public addresses are
 refused in code), `MINI_AGENT_PORT` (8178), `MINI_AGENT_DIR`
 (`~/mini-agent`).
