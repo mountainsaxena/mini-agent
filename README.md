@@ -21,6 +21,26 @@ policy-judged like everything else.
 One Swift file, zero third-party dependencies, builds with a single
 `swiftc -O`. No Xcode project, no notarization (you build it yourself).
 
+## Contrast: OpenAI Sky / Skydive
+
+OpenAI's Sky, now Skydive in ChatGPT for Mac, is a vision agent: it
+watches a live video feed of your screen (Screen Recording permission),
+listens by voice, and drives a cursor — clicking and typing in the
+foreground while a cloud model decides what to do next.
+
+mini-agentd is the opposite shape:
+
+| | Sky / Skydive | mini-agentd |
+|---|---|---|
+| Sees | Live video of the whole screen | No screen at all — the Accessibility tree: role, label, value, state |
+| Acts by | Cursor coordinates, foreground | Control identity (element reference), background apps without stealing focus |
+| Model | OpenAI cloud model, built in | None built in — a local daemon any agent or script can drive |
+| Permissions | Screen Recording + Accessibility | Accessibility only |
+| Safety gate | Model-side checks, pauses for sensitive steps | Local default-deny allowlist; approval-labelled actions (submit/send/delete/pay/…) never execute — a human does the final click |
+
+Skydive is a product you talk to. mini-agentd is a policy-enforcing
+executor you plug your own agent into.
+
 ## Safety posture (the point)
 
 - **Default-deny allowlist** of apps it may touch (default Chrome,
