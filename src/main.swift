@@ -9,7 +9,7 @@ import ApplicationServices
 import CryptoKit
 import Darwin
 
-let VERSION = "0.2.1"
+let VERSION = "0.2.2"
 let HOME = FileManager.default.homeDirectoryForCurrentUser.path
 let BASE_DIR = ProcessInfo.processInfo.environment["MINI_AGENT_DIR"] ?? "\(HOME)/mini-agent"
 let POLICY_PATH = "\(BASE_DIR)/policy.json"
@@ -27,7 +27,8 @@ func sha256hex(_ s: String) -> String {
     SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
 }
 func jsonData(_ obj: Any) -> Data {
-    (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
+    guard JSONSerialization.isValidJSONObject(obj) else { return Data("{\"ok\":false,\"error\":\"unserializable_response\"}".utf8) }
+    return (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data("{}".utf8)
 }
 func jsonObj(_ data: Data) -> [String: Any] {
     (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
@@ -46,9 +47,9 @@ final class Audit {
     private let q = DispatchQueue(label: "audit")
     private var fh: FileHandle?
     private var day = ""
-    func log(_ event: [String: Any]) {
-        if suppressAudit { return }
-        q.sync {
+    @discardableResult func log(_ event: [String: Any]) -> Bool {
+        if suppressAudit { return true }
+        return q.sync {
             var e = event; e["ts"] = nowISO()
             let d = String(nowISO().prefix(10))
             if d != day || fh == nil {
@@ -65,7 +66,9 @@ final class Audit {
                 fh = FileHandle(forWritingAtPath: path)
                 fh?.seekToEndOfFile()
             }
-            fh?.write(jsonData(e)); fh?.write(Data("\n".utf8))
+            guard let fh = fh else { return false }
+            do { try fh.write(contentsOf: jsonData(e) + Data("\n".utf8)); return true }
+            catch { self.fh = nil; return false }
         }
     }
     func tail(_ n: Int) -> [String] {
@@ -94,14 +97,14 @@ struct Policy {
                                 "remove", "trash", "allow", "grant", "accept", "agree", "install",
                                 "enable", "sign in", "log in", "unlock", "subscribe", "transfer",
                                 "withdraw", "donate", "share", "download", "export", "discard",
-                                "clear", "revoke", "deactivate", "close account", "save password"]
+                                "clear", "revoke", "deactivate", "close account", "save password", "check out", "login", "signin"]
     static let paymentFloor = ["card number", "credit card", "cvv", "cvc", "csc", "security code",
                                "expiry", "expiration", "exp. date", "mm/yy", "iban",
-                               "account number", "routing", "cc number", "pin"]
+                               "account number", "routing", "cc number", "pin", "pin code", "pincode"]
     private static var warnedBadPolicy = false
     static func load() -> Policy {
         var p = Policy()
-        guard FileManager.default.fileExists(atPath: POLICY_PATH) else { return p }
+        guard FileManager.default.fileExists(atPath: POLICY_PATH) else { p.allowlist = []; p.readonly = []; return p }
         // Fail closed: a policy file that exists but does not parse must
         // not silently re-enable the built-in allowlist.
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: POLICY_PATH)),
@@ -121,8 +124,10 @@ struct Policy {
                 p.allowlist = []; p.readonly = []; return p
             }
         }
-        if let v = o["allowlist"] as? [String] { p.allowlist = v }
-        if let v = o["readonly"] as? [String] { p.readonly = v }
+        let known: Set<String> = ["allowlist","readonly","approval_patterns","payment_patterns","allowed_keys"]
+        if !Set(o.keys).isSubset(of: known) { p.allowlist = []; p.readonly = []; return p }
+        p.allowlist = o["allowlist"] as? [String] ?? []
+        p.readonly = o["readonly"] as? [String] ?? []
         if let v = o["approval_patterns"] as? [String] {
             p.approvalPatterns = Array(Set(v.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } + approvalFloor))
         }
@@ -142,14 +147,44 @@ enum Verdict: String { case allow, deny, needsApproval = "needs_approval" }
 let DENYLIST: Set<String> = [
     "com.apple.Terminal", "com.googlecode.iterm2", "com.apple.systempreferences",
     "com.apple.ScriptEditor2", "com.apple.keychainaccess", "org.hammerspoon.Hammerspoon",
-    "io.tailscale.ipn.macos", "com.apple.finder", "com.apple.shortcuts", "com.apple.Automator", "com.apple.Passwords", "com.apple.ScreenSharing", "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.apple.AppStore",
+    "io.tailscale.ipn.macos", "com.apple.finder", "com.apple.shortcuts", "com.apple.Automator", "com.apple.Passwords", "com.apple.ScreenSharing", "com.microsoft.VSCode", "com.apple.dt.Xcode", "com.apple.AppStore", "com.apple.TextEdit", "io.tailscale.ipn.macsys",
+    "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "dev.warp.Warp-Stable",
+    "org.wezfurlong.wezterm", "com.todesktop.230313mzl4w4u92", "dev.zed.Zed",
+    "com.raycast.macos", "com.microsoft.VSCodeInsiders", "com.sublimetext.4",
 ]
 
 struct ElementInfo {
     var role = "", subrole = "", label = "", value = "", ancestors = ""
     var frame: [Double] = []
     var enabled = true, focused = false
+    var complete = true
 }
+let TEXT_ROLES: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+func hasActivationChars(_ s: String) -> Bool {
+    s.unicodeScalars.contains {
+        $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
+            || (0xF700...0xF8FF).contains($0.value)
+    }
+}
+func normLabel(_ s: String) -> String {
+    let f = s.precomposedStringWithCompatibilityMapping.folding(
+        options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    var out = String.UnicodeScalarView()
+    for u in f.unicodeScalars where u.properties.generalCategory != .format {
+        out.append(CharacterSet.alphanumerics.contains(u) ? u : " ")
+    }
+    return String(out).split(separator: " ").joined(separator: " ")
+}
+func matchesPatterns(_ hay: String, _ pats: [String]) -> Bool {
+    let h = normLabel(hay)
+    return pats.contains { p in
+        let q = normLabel(p)
+        if q.isEmpty { return hay.lowercased().contains(p) }
+        return q == "pin" ? " \(h) ".contains(" pin ") : h.contains(q)
+    }
+}
+let OWN_LABEL_FLOOR = ["post","publish","reply","save","erase","reset","replace","archive",
+    "sign up","register","order","book","reserve","merge","deploy","empty","block"]
 
 // Deterministic policy. First match wins, default deny for actions.
 func policyVerdict(policy: Policy, bundleID: String, action: String,
@@ -170,37 +205,51 @@ func policyVerdict(policy: Policy, bundleID: String, action: String,
         return (.deny, "element_ref_required")
     }
     if let el = el {
+        if !el.complete { return (.deny, "element_unverifiable") }
         // Hard deny: secure fields (subrole check — role alone misses web password fields)
         if el.subrole == "AXSecureTextField" || el.role == "AXSecureTextField" {
             return (.deny, "secure_field")
         }
-        let hay = (el.label + " " + el.ancestors + " " + el.role).lowercased()
+        let hay = el.label + " " + el.ancestors + " " + el.role
         if ["set_value", "type", "key", "focus", "press", "click_xy", "scroll"].contains(action),
-           policy.paymentPatterns.contains(where: { hay.contains($0) }) {
+           matchesPatterns(hay, policy.paymentPatterns) {
             return (.deny, "payment_field")
         }
         // Every element action is approval-gated, not just press:
         // set_value on a "Delete account" toggle, focus+type into a
         // confirmation field, and click_xy are presses by other means.
         if ["press", "click_xy", "set_value", "focus", "type", "key", "scroll"].contains(action),
-           policy.approvalPatterns.contains(where: { hay.contains($0) }) {
+           matchesPatterns(hay, policy.approvalPatterns) {
             return (.needsApproval, "approval_label:\(el.label)")
+        }
+        let own = " " + normLabel(el.label + (el.role == "AXStaticText" ? " " + el.value : "")) + " "
+        if ["press","click_xy"].contains(action), OWN_LABEL_FLOOR.contains(where: { own.contains(" \($0) ") }) {
+            return (.needsApproval, "approval_label:\(el.label)")
+        }
+        if ["press","click_xy"].contains(action),
+           ["AXButton","AXLink","AXMenuButton"].contains(el.role),
+           normLabel(el.label).isEmpty && normLabel(el.ancestors).isEmpty {
+            return (.needsApproval, "unlabelled_activatable_element")
         }
         // Typing must not smuggle form activation: newline/return/tab
         // in typed text submits or navigates exactly like the gated
         // keys, and typing space/newline at a focused button presses it.
         if action == "set_value", let t = text,
            ["AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXComboBox"].contains(el.role),
-           policy.approvalPatterns.contains(where: { t.lowercased().contains($0) }) {
-            return (.needsApproval, "approval_value:\(t)")
+           matchesPatterns(t, policy.approvalPatterns) {
+            return (.needsApproval, "approval_value")
         }
         if action == "type" || action == "set_value" {
-            if let t = text, t.contains("\n") || t.contains("\r") || t.contains("\t") {
+            if let t = text, hasActivationChars(t) {
                 return (.deny, "type_contains_activation_whitespace")
             }
-            if ["AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton"].contains(el.role) {
-                return (.needsApproval, "type_at_activatable_element")
+            if !TEXT_ROLES.contains(el.role) {
+                return (.needsApproval, "type_at_non_text_element")
             }
+        }
+        if action == "key", ["up","down","left","right"].contains(keyCombo?.lowercased() ?? ""),
+           ["AXRadioButton","AXPopUpButton","AXSlider","AXIncrementor"].contains(el.role) {
+            return (.needsApproval, "arrow_changes_selection")
         }
     }
     if action == "key" {
@@ -237,9 +286,10 @@ final class Auth {
             return "stale_timestamp"
         }
         guard nonce.count >= 16 else { return "bad_nonce" }
-        let msg = "POST.\(path).\(nonce).\(timestamp)." + (String(data: body, encoding: .utf8) ?? "")
-        let mac = HMAC<SHA256>.authenticationCode(for: Data(msg.utf8),
-                                                  using: SymmetricKey(data: Data(token.utf8)))
+        var macCtx = HMAC<SHA256>(key: SymmetricKey(data: Data(token.utf8)))
+        macCtx.update(data: Data("POST.\(path).\(nonce).\(timestamp).".utf8))
+        macCtx.update(data: body)
+        let mac = macCtx.finalize()
         let expected = mac.map { String(format: "%02x", $0) }.joined()
         guard constTimeEq(expected, signature.lowercased()) else { return "bad_signature" }
         return q.sync {
@@ -281,7 +331,9 @@ let sessions = Sessions()
 // ---------- AX layer ----------
 func axAttr(_ el: AXUIElement, _ attr: String) -> AnyObject? {
     var v: AnyObject?
-    return AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success ? v : nil
+    let e = AXUIElementCopyAttributeValue(el, attr as CFString, &v)
+    if e == .cannotComplete { Thread.current.threadDictionary["axBad"] = true }
+    return e == .success ? v : nil
 }
 func axStr(_ el: AXUIElement, _ attr: String) -> String {
     (axAttr(el, attr) as? String) ?? ""
@@ -303,11 +355,12 @@ func axFrame(_ el: AXUIElement) -> [Double] {
     return [Double(pos.x), Double(pos.y), Double(size.width), Double(size.height)]
 }
 func elementInfo(_ el: AXUIElement) -> ElementInfo {
+    Thread.current.threadDictionary["axBad"] = false
     var i = ElementInfo()
     i.role = axStr(el, kAXRoleAttribute)
     i.subrole = axStr(el, kAXSubroleAttribute)
-    i.label = axStr(el, kAXTitleAttribute)
-    if i.label.isEmpty { i.label = axStr(el, kAXDescriptionAttribute) }
+    let title = axStr(el, kAXTitleAttribute), desc = axStr(el, kAXDescriptionAttribute)
+    i.label = [title, desc == title ? "" : desc].filter { !$0.isEmpty }.joined(separator: " ")
     // Placeholder/help/DOM-id name many web fields (e.g. "Card number"
     // as placeholder only); include them so payment policy can see it.
     let extras = [axStr(el, "AXPlaceholderValue"), axStr(el, kAXHelpAttribute),
@@ -319,18 +372,18 @@ func elementInfo(_ el: AXUIElement) -> ElementInfo {
     var parent: AXUIElement? = { let v=axAttr(el,kAXParentAttribute); return (v != nil && CFGetTypeID(v!) == AXUIElementGetTypeID()) ? (v as! AXUIElement) : nil }()
     var anc: [String] = []
     var hops = 0
-    while let par = parent, hops < 24 {
+    while let par = parent, hops < 64 {
+        if axStr(par, kAXRoleAttribute) == "AXWindow" { break }
         let t = axStr(par, kAXTitleAttribute)
         let d = axStr(par, kAXDescriptionAttribute)
         if !t.isEmpty { anc.append(t) }
         if !d.isEmpty { anc.append(d) }
-        for a in ["AXPlaceholderValue", "AXDOMIdentifier", "AXDOMClassList"] {
+        for a in ["AXPlaceholderValue", "AXDOMIdentifier"] {
             let v = axStr(par, a); if !v.isEmpty { anc.append(v) }
         }
         if axStr(par, kAXSubroleAttribute) != "AXSecureTextField" {
             let v = axStr(par, kAXValueAttribute); if !v.isEmpty && v.count < 200 { anc.append(v) }
         }
-        if axStr(par, kAXRoleAttribute) == "AXWindow" { break }
         parent = { let v=axAttr(par,kAXParentAttribute); return (v != nil && CFGetTypeID(v!) == AXUIElementGetTypeID()) ? (v as! AXUIElement) : nil }()
         hops += 1
     }
@@ -344,14 +397,16 @@ func elementInfo(_ el: AXUIElement) -> ElementInfo {
     i.frame = axFrame(el)
     i.enabled = axBool(el, kAXEnabledAttribute)
     i.focused = axBool(el, kAXFocusedAttribute)
+    i.complete = (Thread.current.threadDictionary["axBad"] as? Bool) != true && !(parent != nil && hops >= 64)
     return i
 }
 func screenLocked() -> Bool {
     guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+    if (d["kCGSSessionOnConsoleKey"] as? Bool) != true { return true }
     return (d["CGSSessionScreenIsLocked"] as? Bool) ?? false
 }
 func hidIdleSeconds() -> Double {
-    CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .null)
+    CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: UInt32.max)!)
 }
 
 struct WindowRef { var id: String, pid: pid_t, bundleID: String, appName: String
@@ -361,11 +416,12 @@ final class Registry {
     private var elements: [String: (el: AXUIElement, windowID: String, info: ElementInfo)] = [:]
     private var counter = 0
     private let q = DispatchQueue(label: "registry")
-    func refreshWindows() -> [WindowRef] {
+    func refreshWindows(bundleID: String? = nil) -> [WindowRef] {
         var out: [WindowRef] = []
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let policy = Policy.load()
-        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular
+            && (bundleID == nil || app.bundleIdentifier == bundleID) {
             let pid = app.processIdentifier
             let axApp = AXUIElementCreateApplication(pid)
             // Web content needs enhanced UI before the renderer tree exists.
@@ -423,6 +479,9 @@ func dumpTree(_ el: AXUIElement, windowID: String, depth: Int, maxDepth: Int,
                                  maxDepth: maxDepth, budget: &budget))
         }
         node["children"] = kids
+        if budget <= 0 { node["truncated"] = true }
+    } else if !axChildren(el).isEmpty {
+        node["truncated"] = true
     }
     return node
 }
@@ -434,14 +493,14 @@ func performAction(action: String, el: AXUIElement, params: [String: Any],
     switch action {
     case "press":
         let err = AXUIElementPerformAction(el, kAXPressAction as CFString)
-        result["ax_error"] = err.rawValue
+        result["ax_error"] = Int(err.rawValue)
     case "focus":
         let err = AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-        result["ax_error"] = err.rawValue
+        result["ax_error"] = Int(err.rawValue)
     case "set_value":
         let text = params["text"] as? String ?? ""
         let err = AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFString)
-        result["ax_error"] = err.rawValue
+        result["ax_error"] = Int(err.rawValue)
         // poll-until-match (dropdown-style readback lag)
         var matched = false
         for _ in 0..<20 {
@@ -457,10 +516,21 @@ func performAction(action: String, el: AXUIElement, params: [String: Any],
         AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         Thread.sleep(forTimeInterval: 0.15)
         let text = params["text"] as? String ?? ""
-        for ch in text {
+        for (idx, ch) in text.enumerated() {
+            if idx % 16 == 0 && idx > 0 {
+                Thread.sleep(forTimeInterval: 0.02)
+                let ax = AXUIElementCreateApplication(window.pid)
+                guard let f = axAttr(ax, kAXFocusedUIElementAttribute),
+                      CFGetTypeID(f) == AXUIElementGetTypeID(), CFEqual(f, el),
+                      !screenLocked(),
+                      policyVerdict(policy: Policy.load(), bundleID: window.bundleID, action: "type",
+                                    el: elementInfo(el), keyCombo: nil, locked: false, text: text).0 == .allow
+                else { result["ax_error"] = -2; result["typed_chars"] = idx; return result }
+            }
             var uni = Array(String(ch).utf16)
             if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
                let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) {
+                down.flags = []; up.flags = []
                 down.keyboardSetUnicodeString(stringLength: uni.count, unicodeString: &uni)
                 up.keyboardSetUnicodeString(stringLength: uni.count, unicodeString: &uni)
                 // Deliver to the session app's PID, not the system-wide
@@ -470,6 +540,7 @@ func performAction(action: String, el: AXUIElement, params: [String: Any],
             }
         }
         Thread.sleep(forTimeInterval: 0.2)
+        result["ax_error"] = 0
     case "scroll":
         // Wheel events go to the element under the cursor: park it at the
         // target element's centre (window centre if none) first.
@@ -511,7 +582,8 @@ let KEYCODES: [String: CGKeyCode] = ["tab": 48, "escape": 53, "space": 49, "retu
                                      "a": 0, "c": 8, "v": 9, "f": 3, "l": 37]
 func postKey(_ combo: String, pid: pid_t) -> Bool {
     let parts = combo.lowercased().split(separator: "+").map(String.init)
-    guard let key = parts.last, let code = KEYCODES[key] else { return false }
+    guard let key = parts.last, let code = KEYCODES[key],
+          parts.dropLast().allSatisfy({ ["cmd","shift","ctrl","alt"].contains($0) }) else { return false }
     var flags: CGEventFlags = []
     if parts.contains("cmd") { flags.insert(.maskCommand) }
     if parts.contains("shift") { flags.insert(.maskShift) }
@@ -561,6 +633,8 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             return errResp(403, "invalid_or_expired_session")
         }
         guard s.classes.contains("observe") else { return errResp(403, "observe_not_in_scope") }
+        guard policy.allowlist.contains(s.bundleID) || policy.readonly.contains(s.bundleID)
+        else { return errResp(403, "app_no_longer_allowlisted") }
         let front = NSWorkspace.shared.frontmostApplication
         return (200, ["ok": true, "locked": locked, "ax_trusted": AXIsProcessTrusted(),
                       "frontmost_app": front?.localizedName ?? "",
@@ -575,7 +649,7 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
         if locked { return errResp(403, "screen_locked") }
         guard policy.allowlist.contains(s.bundleID) || policy.readonly.contains(s.bundleID)
         else { return errResp(403, "app_no_longer_allowlisted") }
-        let wins = registry.refreshWindows().filter { $0.bundleID == s.bundleID }
+        let wins = registry.refreshWindows(bundleID: s.bundleID)
         return (200, ["ok": true, "ax_trusted": AXIsProcessTrusted(),
                       "windows": wins.map { ["window_id": $0.id, "app": $0.appName,
                                              "bundle_id": $0.bundleID, "title": $0.title,
@@ -588,7 +662,7 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
         if locked { return errResp(403, "screen_locked") }
         guard policy.allowlist.contains(s.bundleID) || policy.readonly.contains(s.bundleID)
         else { return errResp(403, "app_no_longer_allowlisted") }
-        _ = registry.refreshWindows()
+        _ = registry.refreshWindows(bundleID: s.bundleID)
         guard let w = registry.window(params["window_id"] as? String ?? "") else {
             return errResp(404, "window_not_found")
         }
@@ -644,7 +718,7 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
         if let t = params["text"] as? String, t.count > 10000 {
             return errResp(413, "text_too_long")
         }
-        _ = registry.refreshWindows()
+        _ = registry.refreshWindows(bundleID: s.bundleID)
         guard let w = registry.window(params["window_id"] as? String ?? "") else {
             return errResp(404, "window_not_found_or_ambiguous")
         }
@@ -659,7 +733,9 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             // Stale-element refusal: identity attrs must still match the snapshot.
             if current.role.isEmpty || current.role != rec.info.role
                 || current.subrole != rec.info.subrole
-                || current.label != rec.info.label {
+                || current.label != rec.info.label
+                || current.ancestors != rec.info.ancestors
+                || (!TEXT_ROLES.contains(current.role) && current.value != rec.info.value) {
                 audit.log(["event": "action_denied", "session": s.id, "action": action,
                            "reason": "stale_element", "ref": ref])
                 return errResp(409, "stale_element")
@@ -694,6 +770,16 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             AXUIElementGetPid(hit!, &hitPID)
             if hitPID != w.pid {
                 return errResp(409, "click_xy_hit_other_app")
+            }
+            if let hitWin = axAttr(hit!, kAXWindowAttribute),
+               CFGetTypeID(hitWin) == AXUIElementGetTypeID(), !CFEqual(hitWin, w.element) {
+                return errResp(409, "click_xy_hit_other_window")
+            }
+            if let named = info {
+                let (nv, nr) = policyVerdict(policy: policy, bundleID: w.bundleID, action: action,
+                                             el: named, keyCombo: nil, locked: locked, text: nil)
+                if nv != .allow { return errResp(nv == .deny ? 403 : 200, nv == .deny ? "policy_deny" : "needs_approval",
+                                                  ["reason": "named_element:" + nr, "verdict": nv.rawValue, "executed": false]) }
             }
             let hitInfo = elementInfo(hit!)
             if let named = info, named.frame.count == 4 {
@@ -734,6 +820,9 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
             }
             if true {
                 let focused = focusedObj as! AXUIElement
+                if ["type"].contains(action), !CFEqual(focused, el) {
+                    return errResp(409, "focused_element_mismatch")
+                }
                 let fInfo = elementInfo(focused)
                 let (fv, fr) = policyVerdict(policy: policy, bundleID: w.bundleID,
                                              action: action, el: fInfo,
@@ -770,10 +859,12 @@ func handle(path: String, params: [String: Any]) -> (Int, [String: Any]) {
                 return errResp(503, "ax_untrusted_grant_required",
                                ["verdict": "allow", "executed": false])
             }
+            guard audit.log(logEvent.merging(["event": "action_intent"]) { _, b in b })
+            else { return errResp(503, "audit_unavailable") }
             let r = performAction(action: action, el: el, params: params, window: w)
             logEvent["executed"] = true
             audit.log(logEvent)
-            let axErr = r["ax_error"] as? Int ?? 0
+            let axErr = r["ax_error"] as? Int ?? -998
             let readbackOK = (r["readback_match"] as? Bool) ?? true
             var resp: [String: Any] = ["ok": axErr == 0 && readbackOK,
                                        "verdict": "allow", "executed": true]
@@ -834,15 +925,17 @@ func serve(auth: Auth) -> Never {
     }
 }
 
-let actionQueue = DispatchQueue(label: "actions")  // serialize actions: no focus races
+let actionQueue = DispatchQueue(label: "actions")
+var lastAuthFailureLog: Double = 0  // serialize actions: no focus races
 func handleConn(_ c: Int32, auth: Auth) {
     defer { close(c) }
     var noSigPipe: Int32 = 1
     setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-    var tv = timeval(tv_sec: 15, tv_usec: 0)
+    var tv = timeval(tv_sec: 5, tv_usec: 0)
     setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
     var buf = Data()
-    let deadline = Date().addingTimeInterval(30)
+    let deadline = Date().addingTimeInterval(10)
     var chunk = [UInt8](repeating: 0, count: 16384)
     var headerEnd: Int? = nil
     var contentLength = 0
@@ -882,6 +975,7 @@ func handleConn(_ c: Int32, auth: Auth) {
                 p[1].trimmingCharacters(in: .whitespaces)
         }
     }
+    if headers["origin"] != nil { return }
     var status = 200
     var respObj: [String: Any]
     if path == "/v1/ping" {
@@ -890,10 +984,25 @@ func handleConn(_ c: Int32, auth: Auth) {
                                         timestamp: headers["x-timestamp"] ?? "",
                                         signature: headers["x-signature"] ?? "",
                                         body: Data(body)) {
-        audit.log(["event": "auth_failure", "path": path, "reason": authErr])
+        if headers["x-signature"] != nil {
+            let now = Date().timeIntervalSince1970
+            if now - lastAuthFailureLog > 1 {
+                lastAuthFailureLog = now
+                audit.log(["event": "auth_failure", "path": String(path.prefix(64)), "reason": authErr])
+            }
+        }
         (status, respObj) = errResp(401, authErr)
     } else if path == "/v1/action" {
-        (status, respObj) = actionQueue.sync { handle(path: path, params: jsonObj(Data(body))) }
+        let arrived = Date()
+        (status, respObj) = actionQueue.sync {
+            Date().timeIntervalSince(arrived) > 10 ? errResp(503, "queue_timeout")
+                : handle(path: path, params: jsonObj(Data(body)))
+        }
+        if respObj["executed"] as? Bool != true {
+            audit.log(["event": "action_refused", "status": status,
+                       "error": respObj["error"] as? String ?? "",
+                       "reason": String((respObj["reason"] as? String ?? "").prefix(200))])
+        }
     } else {
         (status, respObj) = handle(path: path, params: jsonObj(Data(body)))
     }
@@ -1004,6 +1113,20 @@ func selfTest() -> Int32 {
                         el: plain, keyCombo: "shift+return", locked: false).0 == .needsApproval)
     var trash = ElementInfo(); trash.role = "AXButton"; trash.label = "Trash"
     check("trash floor needs approval", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "press", el: trash, keyCombo: nil, locked: false).0 == .needsApproval)
+    check("CRLF denied", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "type", el: plain, keyCombo: nil, locked: false, text: "a\r\n").0 == .deny)
+    check("U+0003 denied", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "type", el: plain, keyCombo: nil, locked: false, text: "a\u{03}").0 == .deny)
+    var web = ElementInfo(); web.role = "AXWebArea"
+    check("type at web area gated", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "type", el: web, keyCombo: nil, locked: false, text: "#").0 == .needsApproval)
+    var nb = ElementInfo(); nb.role = "AXButton"; nb.label = "Place\u{a0}order"
+    check("nbsp label gated", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "press", el: nb, keyCombo: nil, locked: false).0 == .needsApproval)
+    var shop = ElementInfo(); shop.role = "AXTextField"; shop.label = "Search"; shop.ancestors = "Shopping list"
+    check("'pin' substring not payment", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "set_value", el: shop, keyCombo: nil, locked: false, text: "milk").0 == .allow)
+    var post = ElementInfo(); post.role = "AXButton"; post.label = "Post"
+    check("post own-label gated", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "press", el: post, keyCombo: nil, locked: false).0 == .needsApproval)
+    var unlab = ElementInfo(); unlab.role = "AXButton"
+    check("unlabelled button gated", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "press", el: unlab, keyCombo: nil, locked: false).0 == .needsApproval)
+    var radio = ElementInfo(); radio.role = "AXRadioButton"; radio.label = "Choice"
+    check("arrow on radio gated", policyVerdict(policy: p, bundleID: "com.google.Chrome", action: "key", el: radio, keyCombo: "down", locked: false).0 == .needsApproval)
     // session expiry/scope
     let s = sessions.create(bundleID: "com.google.Chrome", classes: ["observe"],
                             task: "selftest", ttl: 60)
@@ -1036,6 +1159,7 @@ func selfTest() -> Int32 {
 let args = CommandLine.arguments
 if args.contains("--self-test") { exit(selfTest()) }
 if args.contains("--version") { print(VERSION); exit(0) }
+AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1.0)
 signal(SIGPIPE, SIG_IGN)  // a client reset must not kill the daemon
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)

@@ -30,7 +30,7 @@ def call(path, params=None):
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": proxy, "https": proxy} if proxy else {}))
     try:
-        with opener.open(req, timeout=20) as r:
+        with opener.open(req, timeout=60) as r:
             return r.status, json.loads(r.read())
     except urllib.error.HTTPError as e:
         try: return e.code, json.loads(e.read() or b"{}")
@@ -41,7 +41,7 @@ def call(path, params=None):
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         sys.exit("usage: client.py /v1/ping ['{\"json\": \"params\"}']")
-    try: params = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
+    try: params = json.loads(sys.stdin.read() if len(sys.argv)>2 and sys.argv[2]=="-" else sys.argv[2]) if len(sys.argv) > 2 else {}
     except Exception: sys.exit("invalid JSON params")
     if sys.argv[1] != "/v1/ping" and not (os.path.exists(TOKEN_PATH) and open(TOKEN_PATH).read().strip()):
         sys.exit(f"token file missing/empty: {TOKEN_PATH} (MINI_AGENT_TOKEN is a file path)")

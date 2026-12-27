@@ -176,7 +176,7 @@ directly:
 
 ```sh
 codesign --force --sign "mini-agentd-signing" ~/mini-agent/mini-agentd
-# Click "Always Allow" if macOS prompts for keychain access.
+# Click "Allow" (not "Always Allow") if macOS prompts for keychain access; reset the ACL on any existing signing key that was granted Always Allow.
 ```
 
 **Verify:** `codesign -dvv ~/mini-agent/mini-agentd` shows
@@ -237,8 +237,8 @@ Read `~/mini-agent/policy.json` with the human before first real use:
   (`cmd+c`/`cmd+v`) are a data channel in both directions; keep them
   only if the human understands that.
 
-The API cannot edit policy; changes are file edits + daemon restart.
-**Verify:** after any edit, restart and confirm a session for a
+The API cannot edit policy; policy.json is re-read on each request, so file edits take effect without a restart.
+**Verify:** after any edit, confirm a session for a
 non-allowlisted app is refused (`403 app_not_allowlisted`).
 
 ## Step 7 — End-to-end verification (agent)

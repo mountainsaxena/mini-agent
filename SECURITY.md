@@ -88,3 +88,14 @@ running it.
 Open a GitHub issue for vulnerabilities that don't expose a live token.
 If you ever commit your token, rotate it: delete `~/mini-agent/token`,
 re-run `install.sh`, and redistribute the new file.
+
+
+## Additional acknowledged limits (2026-12-27 audit)
+- Labels are compared after normalization, but label policy is English-only;
+  Cyrillic lookalikes and other non-English approval labels can pass.
+- `set_value` can overwrite an entire Notes body without approval if the
+  field label is benign. Responses are not signed. Unlabelled buttons/links
+  are approval-gated, but a hostile or generic label ("Continue", "OK")
+  can still be pressed.
+- A missing policy.json, unknown policy keys, or missing allowlist/readonly
+  keys deny all apps (fail closed).

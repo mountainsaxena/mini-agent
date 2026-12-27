@@ -9,7 +9,7 @@ BIND="${1:-127.0.0.1}"
 python3 - "$BIND" <<'PYEOF' || { echo "refusing bind $BIND — use 127.0.0.1 or your Tailscale IP"; exit 1; }
 import sys
 parts = sys.argv[1].split(".")
-ok = len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 for p in parts)
+ok = len(parts) == 4 and all(p.isdigit() and 0 <= int(p) <= 255 and not (len(p)>1 and p[0]=="0") for p in parts)
 if ok:
     a, b = int(parts[0]), int(parts[1])
     ok = a == 127 or (a == 100 and 64 <= b <= 127)
@@ -28,7 +28,7 @@ cp "$SRC/src/main.swift" "$DIR/src/main.swift"
 [ -f "$DIR/policy.json" ] || cp "$SRC/policy.json.example" "$DIR/policy.json"
 
 echo "Building..."
-swiftc -O -o "$DIR/mini-agentd" "$DIR/src/main.swift"
+swiftc -O -o "$DIR/mini-agentd.new" "$DIR/src/main.swift"
 
 if [ ! -s "$DIR/token" ]; then
   # Random per-install token. Copy this file to your agent over a trusted
@@ -43,7 +43,8 @@ chmod 600 "$DIR/token"
 # A self-signed cert keeps the grant across rebuilds.
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "\"$CERT\""; then
   echo "Signing with existing '$CERT' identity..."
-  codesign --force --sign "$CERT" "$DIR/mini-agentd"
+  codesign --force --options runtime --sign "$CERT" "$DIR/mini-agentd.new"
+  codesign --verify --strict "$DIR/mini-agentd.new"
 else
   cat <<EOF
 
@@ -56,7 +57,8 @@ drop its Accessibility grant after the next rebuild.
 EOF
 fi
 
-"$DIR/mini-agentd" --self-test
+"$DIR/mini-agentd.new" --self-test
+mv "$DIR/mini-agentd.new" "$DIR/mini-agentd"
 
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 sed -e "s|__HOME__|$HOME|g" -e "s|__BIND__|$BIND|g" \
