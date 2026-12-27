@@ -2,20 +2,20 @@
 
 **You keep full control of your screen, cursor, and focus. Your agent works in the background.**
 
-That is the point. Vision computer-use agents such as OpenAI Sky / Skydive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and never touches your cursor. Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
+That is the point. Vision computer-use agents such as OpenAI SkyDive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and never touches your cursor. Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
 
 It is a policy-first accessibility executor: semantic actions return the element's state read back, stale elements are refused (`409 stale_element`), and global-event fallbacks exist for what AX cannot express. One Swift file, zero third-party dependencies, builds with a single `swiftc -O`.
 
-## Contrast: OpenAI Sky / Skydive
+## Contrast: OpenAI SkyDive
 
-OpenAI's Sky, now Skydive in ChatGPT for Mac, is a vision agent: it
+OpenAI's OpenAI SkyDive, now OpenAI SkyDive in ChatGPT for Mac, is a vision agent: it
 watches a live video feed of your screen (Screen Recording permission),
 listens by voice, and drives a cursor — clicking and typing in the
 foreground while a cloud model decides what to do next.
 
 mini-agentd is the opposite shape:
 
-| | Sky / Skydive | mini-agentd |
+| | OpenAI SkyDive | mini-agentd |
 |---|---|---|
 | Sees | Live video of the whole screen | No screen at all — the Accessibility tree: role, label, value, state |
 | Acts by | Cursor coordinates, foreground | Control identity (element reference), background apps without stealing focus |
@@ -23,7 +23,7 @@ mini-agentd is the opposite shape:
 | Permissions | Screen Recording + Accessibility | Accessibility only |
 | Safety gate | Model-side checks, pauses for sensitive steps | Local default-deny allowlist; approval-labelled actions (submit/send/delete/pay/…) never execute — a human does the final click |
 
-Skydive is a product you talk to. mini-agentd is a policy-enforcing
+OpenAI SkyDive is a product you talk to. mini-agentd is a policy-enforcing
 executor you plug your own agent into.
 
 ## Safety posture (the point)
