@@ -1,25 +1,8 @@
 # mini-agentd
 
-A policy-first accessibility executor for macOS: let an AI agent drive
-your Mac by **control identity** instead of by screenshot and mouse.
+**You keep full control of your screen, cursor, and focus. Your agent works in the background.**
 
-Vision-based computer-use agents watch your screen and move a cursor —
-a faster human, eyes plus mouse, guessing coordinates. mini-agentd
-doesn't look at the screen at all. It reads the macOS Accessibility
-tree — every control's role, label, value, enabled/focused state — and
-presses, focuses, and sets fields by element reference. Semantic
-actions (`press`/`focus`/`set_value`) work on background apps without
-stealing focus, and every action returns the element's state read back
-afterwards in the same response. In the author's setup a background
-tab switch took ~0.5s with the window never coming forward. If an
-element's identity changed since the tree snapshot, the action is
-refused (`409 stale_element`) rather than applied to whatever replaced
-it. Global-event fallbacks (`type`/`key`/`scroll`/`click_xy`) exist for
-what AX cannot express; they require the app frontmost and are
-policy-judged like everything else.
-
-One Swift file, zero third-party dependencies, builds with a single
-`swiftc -O`. No Xcode project, no notarization (you build it yourself).
+That is the point. Vision computer-use agents such as OpenAI Sky / Skydive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and never touches your cursor. Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
 
 ## Contrast: OpenAI Sky / Skydive
 
