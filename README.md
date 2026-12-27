@@ -1,8 +1,8 @@
 # mini-agentd
 
-**You keep full control of your screen, cursor, and focus. Your agent works in the background.**
+**You and your agent use the same Mac at the same time.**
 
-That is the point. Vision computer-use agents such as OpenAI SkyDive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and semantic actions never touch your cursor (scroll/click_xy are frontmost-only fallbacks). Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
+That is the point. With OpenAI SkyDive, it is either OpenAI SkyDive driving your computer or you — while it watches a live video feed, moves your cursor, and steals focus, you cannot use your computer; you watch, or fight it for control. mini-agentd does the opposite. It never looks at your screen and semantic actions never touch your cursor (scroll/click_xy are frontmost-only fallbacks). Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep full control of your screen, cursor, and focus — agent and user, simultaneously, on the same computer.
 
 It is a policy-first accessibility executor: semantic actions return the element's state read back, stale elements are refused (`409 stale_element`), and global-event fallbacks exist for what AX cannot express. One Swift file, zero third-party dependencies, builds with a single `swiftc -O`.
 
@@ -19,6 +19,7 @@ mini-agentd is the opposite shape:
 |---|---|---|
 | Sees | Live video of the whole screen | No screen at all — the Accessibility tree: role, label, value, state |
 | Acts by | Cursor coordinates, foreground | Control identity (element reference), background apps without stealing focus |
+| Your computer while it works | Occupied — either OpenAI SkyDive drives or you do | Yours — you and your agent use the same Mac simultaneously |
 | Model | OpenAI cloud model, built in | None built in — a local daemon any agent or script can drive |
 | Permissions | Screen Recording + Accessibility | Accessibility only |
 | Safety gate | Model-side checks, pauses for sensitive steps | Local default-deny allowlist; approval-labelled actions (submit/send/delete/pay/…) never execute — a human does the final click |
