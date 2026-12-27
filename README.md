@@ -45,6 +45,17 @@ limits before running it. Short version: the token holder can drive
 allowlisted apps; label policy is defense-in-depth, not a guarantee;
 bind loopback or a private overlay (Tailscale) only.
 
+## Prerequisites
+
+mini-agentd is a standalone macOS daemon. It does nothing on its own: you need an AI agent or script client (for example Muse, or your own code using `scripts/client.py`) holding the token to drive it over its signed HTTP API.
+
+- macOS (tested on 27.2.1)
+- `swiftc` (Xcode Command Line Tools) to build it
+- An Accessibility grant for the built binary (see Install)
+- Optional: Tailscale, if the client runs on another machine — bind loopback or your Tailscale address only
+
+Not required: Hammerspoon and the Muse gadget are parts of the author's own setup (a separate legacy control layer, and how his agent reaches his Mac respectively). Neither is a dependency of mini-agentd, and there are no install steps for them here.
+
 ## Install
 
 ```sh
