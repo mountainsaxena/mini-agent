@@ -4,6 +4,8 @@
 
 That is the point. Vision computer-use agents such as OpenAI Sky / Skydive take over the screen: they watch a live video feed, move your cursor, and steal focus while they work — you watch, or fight them for control. mini-agentd does the opposite. It never looks at your screen and never touches your cursor. Your agent reads the macOS Accessibility tree and presses, focuses, and sets fields by control identity in background apps, while you keep using your Mac uninterrupted.
 
+It is a policy-first accessibility executor: semantic actions return the element's state read back, stale elements are refused (`409 stale_element`), and global-event fallbacks exist for what AX cannot express. One Swift file, zero third-party dependencies, builds with a single `swiftc -O`.
+
 ## Contrast: OpenAI Sky / Skydive
 
 OpenAI's Sky, now Skydive in ChatGPT for Mac, is a vision agent: it
